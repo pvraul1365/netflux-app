@@ -80,6 +80,30 @@ class MovieSimilarApiTest {
     }
 
     @Test
+    @DisplayName("Should include a movie that shares a theme but no genre")
+    @Sql(scripts = "/sql/insert-movies-similar.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+    @Sql(scripts = "/sql/delete-movies-similar.sql", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+    void shouldIncludeMovieSharingOnlyTheme() {
+        var results = fetchSimilar(109, "");
+
+        assertThat(results).extracting(MovieSummary::id)
+                .contains(110L);
+    }
+
+    @Test
+    @DisplayName("Should rank a shared theme above a shared genre")
+    @Sql(scripts = "/sql/insert-movies-similar.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+    @Sql(scripts = "/sql/delete-movies-similar.sql", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+    void shouldRankSharedThemeAboveSharedGenre() {
+        var results = fetchSimilar(109, "");
+
+        // movie 110 shares one theme (score 2); movie 111 shares one genre (score 1)
+        // and has far more votes, so equal weights would put 111 first.
+        assertThat(results).extracting(MovieSummary::id)
+                .containsExactly(110L, 111L);
+    }
+
+    @Test
     @DisplayName("Should break a full tie (same match count, same vote count) by ascending id")
     @Sql(scripts = "/sql/insert-movies-similar.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
     @Sql(scripts = "/sql/delete-movies-similar.sql", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)

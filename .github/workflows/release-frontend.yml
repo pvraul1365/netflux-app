@@ -1,0 +1,74 @@
+# Release the frontend to S3 behind CloudFront.
+# A merge releases to dev. A manual run releases a commit to the environment it names.
+
+name: Release frontend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/release-frontend.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to release to
+        type: choice
+        options: [dev]
+      sha:
+        description: Full commit SHA to release
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'dev' }}
+    concurrency:
+      group: release-frontend-${{ inputs.environment || 'dev' }}
+      cancel-in-progress: false
+    env:
+      TARGET_ENV: ${{ inputs.environment || 'dev' }}
+    steps:
+      - name: Resolve target
+        id: target
+        run: |
+          case "$TARGET_ENV" in
+            dev) ROLE="arn:aws:iam::610251783174:role/NetfluxDevSiteReleaseRole"; REGION="us-east-1"; STACK="SiteDev" ;;
+            *) echo "Unknown environment: $TARGET_ENV" >&2; exit 1 ;;
+          esac
+          { echo "role=$ROLE"; echo "region=$REGION"; echo "stack=$STACK"; } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ steps.target.outputs.role }}
+          aws-region: ${{ steps.target.outputs.region }}
+
+      - name: Read stack outputs
+        id: stack
+        env:
+          STACK: ${{ steps.target.outputs.stack }}
+        run: |
+          OUTPUTS=$(aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Outputs' --output json)
+          echo "bucket=$(jq -r '.[] | select(.OutputKey=="SiteBucketName") | .OutputValue' <<< "$OUTPUTS")" >> "$GITHUB_OUTPUT"
+          echo "distribution=$(jq -r '.[] | select(.OutputKey=="SiteDistributionId") | .OutputValue' <<< "$OUTPUTS")" >> "$GITHUB_OUTPUT"
+
+      - name: Sync to S3
+        env:
+          BUCKET: ${{ steps.stack.outputs.bucket }}
+        run: aws s3 sync "./frontend" "s3://$BUCKET" --delete
+
+      - name: Invalidate the CloudFront cache
+        env:
+          DISTRIBUTION: ${{ steps.stack.outputs.distribution }}
+        run: aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths "/*"
